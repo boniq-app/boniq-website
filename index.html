@@ -2,7 +2,7 @@
 <html lang="nl">
 <head>
 <meta charset="UTF-8">
-<script>(function(){try{if(location.protocol==='file:')return;var l=localStorage.getItem('boniq_lang'),p=location.pathname;if((l==='en'||l==='de')&&(p==='/'||p==='/index.html')&&document.referrer.indexOf(location.origin)!==0){location.replace('/'+l+location.search+location.hash);}}catch(e){}})();</script>
+<script>(function(){try{if(location.protocol==='file:')return;var l=localStorage.getItem('boniq_lang'),p=location.pathname,nv=performance.getEntriesByType&&performance.getEntriesByType('navigation')[0],bf=nv?nv.type==='back_forward':!!(performance.navigation&&performance.navigation.type===2);if((l==='en'||l==='de')&&(p==='/'||p==='/index.html')&&document.referrer.indexOf(location.origin)!==0&&!bf){location.replace('/'+l+location.search+location.hash);}}catch(e){}})();</script>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="description" content="BONIQ — Digitale kassabonnen zonder aanpassing aan het betaalproces.">
 <title>BONIQ — De digitale standaard voor kassabonnen</title>
@@ -120,7 +120,7 @@ h2 span{color:var(--bl)}
 /* CAROUSEL */
 #hw{background:#f2f6ff;border-top:1px solid rgba(53,139,255,.07);border-bottom:1px solid rgba(53,139,255,.07)}
 .hw-hd{text-align:center;max-width:720px;margin:0 auto 3rem}
-.car{max-width:920px;margin:0 auto}
+.car{max-width:920px;margin:0 auto;overflow-anchor:none}
 .car-sl{position:relative;border-radius:22px;overflow:hidden;background:#fff;border:1px solid #e3ebf8;box-shadow:0 18px 40px rgba(53,139,255,.07)}
 .slide{display:none;align-items:center;gap:5rem;padding:3.5rem 4.5rem}
 .slide.on{display:flex}
@@ -1253,13 +1253,21 @@ footer{background:#06080e;color:rgba(255,255,255,.42);padding:48px 5% 22px}
     // prev / next buttons
     var bp = document.getElementById('carP');
     var bn = document.getElementById('carN');
+    // a button that has just become disabled cannot keep the focus: hand it to the other arrow, without scrolling
+    function keepFocus(from, to) {
+      if (from && to && from.disabled && document.activeElement === from) {
+        try { to.focus({ preventScroll: true }); } catch (err) {}
+      }
+    }
     if (bp) bp.addEventListener('click', function() {
       showSlide(cur - 1);
       restartAuto();
+      keepFocus(bp, bn);
     });
     if (bn) bn.addEventListener('click', function() {
       showSlide(cur + 1);
       restartAuto();
+      keepFocus(bn, bp);
     });
     // dots
     document.querySelectorAll('.car-dot').forEach(function(dot) {
@@ -1270,15 +1278,17 @@ footer{background:#06080e;color:rgba(255,255,255,.42);padding:48px 5% 22px}
     });
     // touch swipe
     var track = document.getElementById('carSlides');
-    var tx = 0;
+    var tx = 0, ty = 0;
     if (track) {
       track.addEventListener('touchstart', function(e) {
         tx = e.touches[0].clientX;
+        ty = e.touches[0].clientY;
         hold('touch', true);
       }, { passive: true });
       track.addEventListener('touchend', function(e) {
         var dx = tx - e.changedTouches[0].clientX;
-        if (Math.abs(dx) > 40) {
+        var dy = ty - e.changedTouches[0].clientY;
+        if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) {
           showSlide(cur + (dx > 0 ? 1 : -1));
           restartAuto();
         }
@@ -1334,8 +1344,11 @@ footer{background:#06080e;color:rgba(255,255,255,.42);padding:48px 5% 22px}
     document.addEventListener('visibilitychange', function() { hold('hidden', document.hidden); });
     // equal height for all slides, so the slider does not jump between steps
     carEq();
-    var eqRAF = null;
+    var eqRAF = null, eqW = window.innerWidth;
     window.addEventListener('resize', function() {
+      // only a new width can change the step heights; iOS also fires resize when its toolbars appear or hide
+      if (window.innerWidth === eqW) return;
+      eqW = window.innerWidth;
       if (eqRAF) cancelAnimationFrame(eqRAF);
       eqRAF = requestAnimationFrame(carEq);
     });
@@ -1351,12 +1364,14 @@ footer{background:#06080e;color:rgba(255,255,255,.42);padding:48px 5% 22px}
     if (!track) return;
     var slides = track.querySelectorAll('.slide');
     var max = 0;
-    track.style.minHeight = '';
     for (var i = 0; i < slides.length; i++) {
-      var d = slides[i].style.display;
-      slides[i].style.display = 'flex';
-      max = Math.max(max, slides[i].offsetHeight);
-      slides[i].style.display = d;
+      var s = slides[i];
+      if (s.style.display === 'flex') { max = Math.max(max, s.offsetHeight); continue; }
+      // a hidden step is measured invisibly on top of the visible one (same width, outside the page flow)
+      var css = s.style.cssText;
+      s.style.cssText = css + ';display:flex;position:absolute;left:0;right:0;top:0;visibility:hidden';
+      max = Math.max(max, s.offsetHeight);
+      s.style.cssText = css;
     }
     var cs = window.getComputedStyle(track);
     var extra = cs.boxSizing === 'border-box' ? (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0) : 0;
@@ -1792,6 +1807,26 @@ footer{background:#06080e;color:rgba(255,255,255,.42);padding:48px 5% 22px}
 (function(){
   var L='nl';
   try{localStorage.setItem('boniq_lang',L);}catch(e){}
+  // Clean URLs: a section link from another page (for example /#co) or another language still opens that
+  // section, but the address bar keeps the plain page address (/, /en, /de). Section ids stay unchanged.
+  var SK='boniq_sec';
+  function secEl(id){try{id=decodeURIComponent(id);}catch(x){}return id?document.getElementById(id):null;}
+  function cleanUrl(){if(location.hash){try{history.replaceState(history.state,'',location.pathname+location.search);}catch(x){}}}
+  function openSec(el){
+    var de=document.documentElement,user=false;
+    function stop(){user=true;}
+    ['wheel','touchstart','pointerdown','keydown'].forEach(function(t){addEventListener(t,stop,{passive:true,once:true});});
+    // instant, like the browser's own jump to an anchor; once more after late layout changes unless the visitor scrolled
+    function go(){if(user)return;var b=de.style.scrollBehavior;de.style.scrollBehavior='auto';el.scrollIntoView(true);de.style.scrollBehavior=b;}
+    go();
+    if(document.readyState!=='complete')addEventListener('load',go);
+    if(document.fonts&&document.fonts.ready)document.fonts.ready.then(go);
+  }
+  var target=null;
+  if(location.hash){target=secEl(location.hash.slice(1));}
+  else{try{var st=JSON.parse(sessionStorage.getItem(SK)||'null');sessionStorage.removeItem(SK);if(st&&st.l===L&&Date.now()-st.t<15000)target=secEl(st.id);}catch(x){}}
+  if(target){cleanUrl();openSec(target);}
+  addEventListener('hashchange',function(){if(secEl(location.hash.slice(1)))cleanUrl();});
   var sw=document.getElementById('langSw'); if(!sw) return;
   var local=location.protocol==='file:', files={nl:'index.html',en:'en.html',de:'de.html'};
   var links=sw.querySelectorAll('a');
@@ -1803,7 +1838,9 @@ footer{background:#06080e;color:rgba(255,255,255,.42);padding:48px 5% 22px}
       try{localStorage.setItem('boniq_lang',l);}catch(x){}
       var id='',secs=document.querySelectorAll('section[id]');
       for(var j=0;j<secs.length;j++){if(secs[j].getBoundingClientRect().top<=140) id=secs[j].id;}
-      if(id&&id!=='home'){e.preventDefault();location.href=a.getAttribute('href')+'#'+id;}
+      if(id&&id!=='home'){e.preventDefault();var hr=a.getAttribute('href');
+        // the section travels along in this tab's sessionStorage, so the new address stays clean
+        try{sessionStorage.setItem(SK,JSON.stringify({id:id,l:l,t:Date.now()}));location.href=hr;}catch(x){location.href=hr+'#'+id;}}
     });
   })(links[i]);}
 })();
